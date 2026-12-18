@@ -14,7 +14,6 @@ from openpyxl.cell.rich_text import TextBlock, CellRichText
 from openpyxl.drawing.image import Image as OpenpyxlImage
 from PIL import Image
 
-from map_processor import construir_notas_congelados
 from config import (
     formatear_fecha, obtener_ultimo_dia_habil, numero_a_letras_mx
 )
@@ -174,19 +173,28 @@ def generar_excel_map(resultados):
     cat_ip  = categorias.get('inversion_publica',       {'Original': 0, 'ModificadoAnualNeto': 0, 'ModificadoPeriodoNeto': 0, 'Ejercido': 0})
     cat_if  = categorias.get('inversiones_financieras', {'Original': 0, 'ModificadoAnualNeto': 0, 'ModificadoPeriodoNeto': 0, 'Ejercido': 0})
 
-    # ── Notas de congelados (numeración y textos en map_processor) ───────────
-    notas_cong    = construir_notas_congelados(resultados)
-    sufijos_nota  = notas_cong['sufijos']
-    nota_por_prog = {prog: sufijos_nota.get(prog) for prog in PROGRAMAS_ESPECIFICOS}
-
+    # ── Calcular mapa nota → programa dinámicamente ───────────────────────────
+    # Las filas sin congelado ya no llevan nota propia (esa aclaración ahora
+    # vive en los encabezados "Modificado anual 3/" / "Modificado al periodo 3/").
+    # Los que sí tienen congelado se numeran dinámicamente desde 4.
+    nota_por_prog = {}
+    contador_nota = 4
+    for prog in PROGRAMAS_ESPECIFICOS:
+        v_a = congelados.get('valores', {}).get(prog, 0)
+        v_p = congelados.get('valores_periodo', {}).get(prog, 0)
+        if v_a > 0 or v_p > 0:
+            nota_por_prog[prog] = contador_nota
+            contador_nota += 1
+        else:
+            nota_por_prog[prog] = None
     # ── Escribir filas ────────────────────────────────────────────────────────
     escribir_fila_datos(6, 'Totales:',                         totales,            es_total=True)
     ws.row_dimensions[6].height = 19.5
 
-    escribir_fila_datos(7, 'Servicios personales' + (f" {sufijos_nota['servicios_personales']}/" if 'servicios_personales' in sufijos_nota else ''), cat_sp,             es_subtotal=True, es_gris=True)
+    escribir_fila_datos(7, 'Servicios personales',             cat_sp,             es_subtotal=True, es_gris=True)
     ws.row_dimensions[7].height = 19.5
 
-    escribir_fila_datos(8, 'Gasto corriente 1/ 2/' + (f" {sufijos_nota['gasto_corriente']}/" if 'gasto_corriente' in sufijos_nota else ''), cat_gc,             es_subtotal=True, es_gris=True)
+    escribir_fila_datos(8, 'Gasto corriente 1/ 2/',             cat_gc,             es_subtotal=True, es_gris=True)
     ws.row_dimensions[8].height = 20.25
 
     escribir_fila_datos(9, 'Subsidios y Gastos asociados',     subtotal_subsidios, es_subtotal=True, es_gris=True)
@@ -212,10 +220,24 @@ def generar_excel_map(resultados):
     #    financieras: "Otros programas" ya no lleva nota propia. "Bienes muebles" e
     #    "Inversiones financieras" solo llevan nota si tienen recursos congelados.
     #    "Inversión pública" siempre lleva su propia nota.
-    nota_otros = sufijos_nota.get('otros_programas')
-    nota_bm    = sufijos_nota.get('bienes_muebles')
-    nota_ip    = sufijos_nota.get('inversion_publica')
-    nota_if    = sufijos_nota.get('inversiones_financieras')
+    nota_otros = None
+
+    bm_anual, bm_periodo = congelados.get('bm_anual', 0), congelados.get('bm_periodo', 0)
+    if bm_anual > 0 or bm_periodo > 0:
+        nota_bm = contador_nota
+        contador_nota += 1
+    else:
+        nota_bm = None
+
+    nota_ip = contador_nota
+    contador_nota += 1
+
+    if_anual, if_periodo = congelados.get('if_anual', 0), congelados.get('if_periodo', 0)
+    if if_anual > 0 or if_periodo > 0:
+        nota_if = contador_nota
+        contador_nota += 1
+    else:
+        nota_if = None
 
     def _suf(n):
         return f' {n}/' if n is not None else ''
@@ -282,9 +304,67 @@ def generar_excel_map(resultados):
     fila_notas = _nota_plain(fila_notas,
         '3/ Sin recursos congelados.')
 
-    # Notas de recursos congelados (desde 4/, en el orden de los renglones)
-    for texto_nota in notas_cong['notas']:
-        fila_notas = _nota_plain(fila_notas, texto_nota, altura=30)
+    # Notas dinámicas solo para programas CON congelado (desde 4)
+    for prog in PROGRAMAS_ESPECIFICOS:
+        v_a = congelados.get('valores', {}).get(prog, 0)
+        t_a = congelados.get('textos', {}).get(prog, numero_a_letras_mx(v_a))
+        v_p = congelados.get('valores_periodo', {}).get(prog, 0)
+        t_p = congelados.get('textos_periodo', {}).get(prog, numero_a_letras_mx(v_p))
+        n   = nota_por_prog[prog]
+        if v_a > 0 or v_p > 0:
+            nota = f'{n}/ El presupuesto modificado incluye un monto anual de ${v_a:,.2f} ({t_a}), de recursos congelados.'
+            if v_p > 0:
+                nota += f' Y un monto al periodo de ${v_p:,.2f} ({t_p}), de recursos congelados.'
+            fila_notas = _nota_plain(fila_notas, nota, altura=30)
+
+    # ── Notas de congelados por capítulo ────────────────────────────────────
+    # "Otros programas" y, cuando no tienen congelados, "Bienes muebles" e
+    # "Inversiones financieras" comparten la nota 3/ y no repiten una nota
+    # propia casi idéntica. "Inversión pública" siempre lleva su propia nota.
+    def _construir_nota_congelado(numero_nota, etiqueta, capitulos, clave_anual, clave_anual_texto, clave_periodo, clave_periodo_texto):
+        v_anual   = congelados.get(clave_anual, 0)
+        t_anual   = congelados.get(clave_anual_texto, '')
+        v_periodo = congelados.get(clave_periodo, 0)
+        t_periodo = congelados.get(clave_periodo_texto, '')
+        # Fallback si el pickle fue generado antes de que existieran estas claves
+        if (v_anual == 0 or v_periodo == 0) and 'df_procesado' in resultados:
+            try:
+                df_proc = resultados['df_procesado']
+                df_calc = df_proc[df_proc['Capitulo'].isin(capitulos)]
+                if not df_calc.empty and 'CongeladoPeriodo' in df_calc.columns:
+                    if v_anual == 0:
+                        v_anual = round(float(df_calc['CongeladoAnual'].sum()), 2)
+                    if v_periodo == 0:
+                        v_periodo = round(float(df_calc['CongeladoPeriodo'].sum()), 2)
+            except Exception:
+                pass
+        if not t_anual and v_anual > 0:
+            t_anual = numero_a_letras_mx(v_anual)
+        if not t_periodo and v_periodo > 0:
+            t_periodo = numero_a_letras_mx(v_periodo)
+        if v_anual > 0 or v_periodo > 0:
+            nota = (f'{numero_nota}/ El presupuesto modificado incluye un monto anual de '
+                    f'${v_anual:,.2f} ({t_anual}), de recursos congelados.')
+            if v_periodo > 0:
+                nota += (f' Y un monto al periodo de ${v_periodo:,.2f} '
+                         f'({t_periodo}), de recursos congelados.')
+        else:
+            nota = f'{numero_nota}/ Sin recursos congelados para {etiqueta}.'
+        return nota
+
+    nota_ip_texto = _construir_nota_congelado(nota_ip, 'Inversión pública', [6000],
+                                               'ip_anual', 'ip_anual_texto', 'ip_periodo', 'ip_periodo_texto')
+    fila_notas = _nota_plain(fila_notas, nota_ip_texto, altura=30)
+
+    if nota_bm is not None:
+        nota_bm_texto = _construir_nota_congelado(nota_bm, 'Bienes muebles, inmuebles e intangibles', [5000],
+                                                    'bm_anual', 'bm_anual_texto', 'bm_periodo', 'bm_periodo_texto')
+        fila_notas = _nota_plain(fila_notas, nota_bm_texto, altura=30)
+
+    if nota_if is not None:
+        nota_if_texto = _construir_nota_congelado(nota_if, 'Inversiones financieras y otras provisiones', [7000],
+                                                    'if_anual', 'if_anual_texto', 'if_periodo', 'if_periodo_texto')
+        fila_notas = _nota_plain(fila_notas, nota_if_texto, altura=30)
 
     # Limpiar bordes de filas vacías
     for row in [2, 4]:
