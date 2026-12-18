@@ -365,10 +365,12 @@ def _monto(v):
 def construir_notas_congelados(resultados):
     """
     Devuelve {'sufijos': {renglon: numero_nota}, 'notas': [texto, ...]}.
+    Cada nota da el congelado del renglón que la lleva, así que cuadra con él;
+    la suma de todas las notas es el congelado total del archivo.
     renglon = clave de programa (p. ej. 'S263') o de categoría
     ('servicios_personales', 'gasto_corriente', 'otros_programas',
      'bienes_muebles', 'inversion_publica', 'inversiones_financieras').
-    Las notas se numeran desde 4/ en el orden en que aparecen los renglones.
+    Se numeran desde 4/ en el orden en que aparecen los renglones.
     """
     config = resultados['metadata']['config']
     esp = list(config['programas_especificos'])
@@ -376,98 +378,32 @@ def construir_notas_congelados(resultados):
 
     d = df[['Pp', 'Capitulo', 'CongeladoAnual', 'CongeladoPeriodo']].copy()
     d['Renglon'] = [_renglon_cuadro(p, c, esp) for p, c in zip(d['Pp'], d['Capitulo'])]
-
     por_renglon = d.groupby('Renglon')[['CongeladoAnual', 'CongeladoPeriodo']].sum()
-    por_renglon_pp = d.groupby(['Renglon', 'Pp'])[['CongeladoAnual', 'CongeladoPeriodo']].sum()
-    por_pp = d.groupby('Pp')[['CongeladoAnual', 'CongeladoPeriodo']].sum()
-
-    def r2(x):
-        return round_like_excel(float(x), 2)
 
     def valores(renglon):
         if renglon in por_renglon.index:
-            return r2(por_renglon.at[renglon, 'CongeladoAnual']), r2(por_renglon.at[renglon, 'CongeladoPeriodo'])
+            return (round_like_excel(float(por_renglon.at[renglon, 'CongeladoAnual']), 2),
+                    round_like_excel(float(por_renglon.at[renglon, 'CongeladoPeriodo']), 2))
         return 0, 0
 
-    def hay(a, p):
-        return abs(a) >= 0.005 or abs(p) >= 0.005
-
-    def frase_montos(a, p):
-        t = f'El presupuesto modificado incluye un monto anual de {_monto(a)}, de recursos congelados.'
-        if abs(p) >= 0.005:
-            t += f' Y un monto al periodo de {_monto(p)}, de recursos congelados.'
-        return t
-
-    def desglose_por_programa(renglon):
-        """'S263 $150,800.00; S292 $14,350,218.81; ...' (monto anual)"""
-        if renglon not in por_renglon_pp.index.get_level_values(0):
-            return ''
-        sub = por_renglon_pp.loc[renglon]['CongeladoAnual']
-        sub = sub[sub.abs() >= 0.005].sort_index()
-        return '; '.join(f'{pp} ${r2(v):,.2f}' for pp, v in sub.items())
-
-    # Orden de los renglones en el cuadro
     orden = ['servicios_personales', 'gasto_corriente'] + esp + [
         'otros_programas', 'bienes_muebles', 'inversion_publica', 'inversiones_financieras']
 
-    # 1) Asignar número a cada renglón que lleva nota
-    sufijos, contador = {}, 4
+    sufijos, notas, n = {}, [], 4
     for ren in orden:
         a, p = valores(ren)
-        lleva = hay(a, p)
-        if ren in esp and not lleva and ren in por_pp.index:
-            # El programa no tiene congelado en su renglón pero sí en otro
-            lleva = hay(por_pp.at[ren, 'CongeladoAnual'], por_pp.at[ren, 'CongeladoPeriodo'])
-        if ren == 'inversion_publica':
-            lleva = True  # siempre lleva su nota, como antes
-        if lleva:
-            sufijos[ren] = contador
-            contador += 1
-
-    def ref(ren):
-        n = sufijos.get(ren)
-        etiqueta = _ETIQUETAS_RENGLON[ren]
-        return f'{etiqueta} (nota {n}/)' if n else etiqueta
-
-    # 2) Redactar las notas
-    notas = []
-    for ren in orden:
-        n = sufijos.get(ren)
-        if n is None:
+        hay = abs(a) >= 0.005 or abs(p) >= 0.005
+        if not hay and ren != 'inversion_publica':   # Inversión pública siempre lleva nota
             continue
-        a, p = valores(ren)
-
-        if ren in esp:
-            ta, tp = r2(por_pp.at[ren, 'CongeladoAnual']), r2(por_pp.at[ren, 'CongeladoPeriodo'])
-            fuera = por_renglon_pp.xs(ren, level='Pp') if ren in por_renglon_pp.index.get_level_values(1) else None
-            partes = []
-            if fuera is not None:
-                for otro, fila in fuera.iterrows():
-                    if otro != ren and abs(fila['CongeladoAnual']) >= 0.005:
-                        partes.append(f'${r2(fila["CongeladoAnual"]):,.2f} en {ref(otro)}')
-            if hay(a, p):
-                texto = f'{n}/ {frase_montos(a, p)}'
-                if partes:
-                    texto += (f' En total, el programa tiene recursos congelados por un monto anual de '
-                              f'{_monto(ta)}; la diferencia corresponde a gastos de operación que se '
-                              f'reportan en otro renglón: {", ".join(partes)}.')
-            else:
-                texto = (f'{n}/ Sin recursos congelados en este renglón. El programa tiene recursos '
-                         f'congelados por un monto anual de {_monto(ta)}, correspondientes a gastos de '
-                         f'operación que se reportan en: {", ".join(partes)}.')
-            notas.append(texto)
-
-        elif ren in ('servicios_personales', 'gasto_corriente', 'otros_programas'):
-            texto = f'{n}/ {frase_montos(a, p)}'
-            desg = desglose_por_programa(ren)
-            if desg:
-                texto += f' Monto anual por programa: {desg}.'
-            notas.append(texto)
-
-        else:  # bienes muebles, inversión pública, inversiones financieras
-            if hay(a, p):
-                notas.append(f'{n}/ {frase_montos(a, p)}')
-            else:
-                notas.append(f'{n}/ Sin recursos congelados para {_ETIQUETAS_RENGLON[ren]}.')
+        sufijos[ren] = n
+        if not hay:
+            texto = f'{n}/ Sin recursos congelados.'
+        elif abs(a - p) < 0.005:
+            texto = f'{n}/ Recursos congelados: {_monto(a)}, no incluidos en el presupuesto modificado.'
+        else:
+            texto = (f'{n}/ Recursos congelados: {_monto(a)} anual y {_monto(p)} al periodo, '
+                     f'no incluidos en el presupuesto modificado.')
+        notas.append(texto)
+        n += 1
 
     return {'sufijos': sufijos, 'notas': notas}
