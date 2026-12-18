@@ -27,7 +27,7 @@ except ImportError:
     PASIVOS_2026 = {}
     def obtener_pasivos_ur(ur_codigo, usar_2026=True):
         return {'Devengado': 0, 'Pagado': 0, 'Pasivo': 0}
-from map_processor import procesar_map, construir_notas_congelados
+from map_processor import procesar_map
 from sicop_processor import procesar_sicop
 from excel_map import generar_excel_map
 from excel_sicop import generar_excel_sicop
@@ -603,12 +603,6 @@ elif pagina == " Ver MAP":
     programas_nombres = config.get('programas_nombres', {})
     nombres_especiales = config.get('nombres_especiales', {})
 
-    # Numeración y textos de las notas de congelados (map_processor)
-    notas_cong    = construir_notas_congelados(resultados)
-    sufijos_nota  = notas_cong['sufijos']
-    nota_por_prog = {prog: sufijos_nota.get(prog) for prog in programas_especificos}
-
-
     cuadro_data.append({'Concepto': 'Totales:', 'Original': totales['Original'],
         'Mod. Anual 3/': totales['ModificadoAnualNeto'], 'Mod. Periodo 3/': totales['ModificadoPeriodoNeto'],
         'Ejercido': totales['Ejercido'],
@@ -617,14 +611,14 @@ elif pagina == " Ver MAP":
         '_tipo': 'total'})
 
     cat_sp = categorias.get('servicios_personales', {'Original': 0, 'ModificadoAnualNeto': 0, 'ModificadoPeriodoNeto': 0, 'Ejercido': 0})
-    cuadro_data.append({'Concepto': 'Servicios Personales' + (f" {sufijos_nota['servicios_personales']}/" if 'servicios_personales' in sufijos_nota else ''), 'Original': cat_sp['Original'],
+    cuadro_data.append({'Concepto': 'Servicios Personales', 'Original': cat_sp['Original'],
         'Mod. Anual 3/': cat_sp['ModificadoAnualNeto'], 'Mod. Periodo 3/': cat_sp['ModificadoPeriodoNeto'],
         'Ejercido': cat_sp['Ejercido'], 'Disponible': cat_sp['ModificadoPeriodoNeto'] - cat_sp['Ejercido'],
         '% Avance': cat_sp['Ejercido'] / cat_sp['ModificadoPeriodoNeto'] * 100 if cat_sp['ModificadoPeriodoNeto'] > 0 else 0,
         '_tipo': 'subtotal'})
 
     cat_gc = categorias.get('gasto_corriente', {'Original': 0, 'ModificadoAnualNeto': 0, 'ModificadoPeriodoNeto': 0, 'Ejercido': 0})
-    cuadro_data.append({'Concepto': 'Gasto corriente 1/ 2/' + (f" {sufijos_nota['gasto_corriente']}/" if 'gasto_corriente' in sufijos_nota else ''), 'Original': cat_gc['Original'],
+    cuadro_data.append({'Concepto': 'Gasto corriente 1/ 2/', 'Original': cat_gc['Original'],
         'Mod. Anual 3/': cat_gc['ModificadoAnualNeto'], 'Mod. Periodo 3/': cat_gc['ModificadoPeriodoNeto'],
         'Ejercido': cat_gc['Ejercido'], 'Disponible': cat_gc['ModificadoPeriodoNeto'] - cat_gc['Ejercido'],
         '% Avance': cat_gc['Ejercido'] / cat_gc['ModificadoPeriodoNeto'] * 100 if cat_gc['ModificadoPeriodoNeto'] > 0 else 0,
@@ -645,6 +639,21 @@ elif pagina == " Ver MAP":
         '% Avance': subtotal_subs['Ejercido'] / subtotal_subs['ModificadoPeriodoNeto'] * 100 if subtotal_subs['ModificadoPeriodoNeto'] > 0 else 0,
         '_tipo': 'subtotal'})
 
+    # "None" marca que la fila no lleva nota propia (ya no se repite el "3/" en cada
+    # fila sin congelados: esa aclaración ahora vive en los encabezados de columna
+    # "Modificado Anual 3/" y "Modificado al Periodo 3/"). Solo las filas con
+    # congelados reales llevan su propio número, empezando en 4.
+    nota_por_prog = {}
+    contador_nota = 4
+    for prog in programas_especificos:
+        v_anual  = congelados.get('valores', {}).get(prog, 0)
+        v_periodo = congelados.get('valores_periodo', {}).get(prog, 0)
+        if v_anual > 0 or v_periodo > 0:
+            nota_por_prog[prog] = contador_nota
+            contador_nota += 1
+        else:
+            nota_por_prog[prog] = None
+
     for prog in programas_especificos:
         nombre_base = nombres_especiales.get(prog, programas_nombres.get(prog, prog))
         import re as _re
@@ -664,10 +673,24 @@ elif pagina == " Ver MAP":
     # "Inversiones financieras" ya no llevan nota propia (la aclaración general
     # vive en los encabezados de columna). "Inversión pública" sigue llevando
     # siempre su propia nota, tenga o no congelados.
-    nota_otros = sufijos_nota.get('otros_programas')
-    nota_bm    = sufijos_nota.get('bienes_muebles')
-    nota_ip    = sufijos_nota.get('inversion_publica')
-    nota_if    = sufijos_nota.get('inversiones_financieras')
+    nota_otros = None
+
+    bm_anual, bm_periodo = congelados.get('bm_anual', 0), congelados.get('bm_periodo', 0)
+    if bm_anual > 0 or bm_periodo > 0:
+        nota_bm = contador_nota
+        contador_nota += 1
+    else:
+        nota_bm = None
+
+    nota_ip = contador_nota
+    contador_nota += 1
+
+    if_anual, if_periodo = congelados.get('if_anual', 0), congelados.get('if_periodo', 0)
+    if if_anual > 0 or if_periodo > 0:
+        nota_if = contador_nota
+        contador_nota += 1
+    else:
+        nota_if = None
 
     def _suf(n):
         return f' {n}/' if n is not None else ''
@@ -724,9 +747,57 @@ elif pagina == " Ver MAP":
     st.markdown("1/ Incluye los capítulos de gasto 2000 \"Materiales y Suministros\" y 3000 \"Servicios Generales\".")
     st.markdown("2/ Incluye gastos de operación asociados a cada programa, tal como capítulos de gasto 2000 y 3000.")
     st.markdown("3/ El presupuesto modificado no incluye recursos congelados.")
-    # Notas de recursos congelados (desde 4/, en el orden de los renglones)
-    for texto_nota in notas_cong['notas']:
-        st.markdown(texto_nota.replace('$', '\\$'))
+    for prog in programas_especificos:
+        v_anual     = congelados.get('valores', {}).get(prog, 0)
+        texto_anual = congelados.get('textos', {}).get(prog, '')
+        v_periodo   = congelados.get('valores_periodo', {}).get(prog, 0)
+        texto_periodo = congelados.get('textos_periodo', {}).get(prog, '')
+        n = nota_por_prog[prog]
+        if v_anual > 0 or v_periodo > 0:
+            nota = f"{n}/ El presupuesto modificado incluye un monto anual de \\${v_anual:,.2f} ({texto_anual}), de recursos congelados."
+            if v_periodo > 0:
+                nota += f" Y un monto al periodo de \\${v_periodo:,.2f} ({texto_periodo}), de recursos congelados."
+            st.markdown(nota)
+    def _nota_congelado_capitulo(numero_nota, etiqueta, capitulos, clave_anual, clave_anual_texto, clave_periodo, clave_periodo_texto):
+        """Construye la nota de recursos congelados para uno o varios capítulos, con fallback al df procesado."""
+        v_anual   = congelados.get(clave_anual, 0)
+        t_anual   = congelados.get(clave_anual_texto, '')
+        v_periodo = congelados.get(clave_periodo, 0)
+        t_periodo = congelados.get(clave_periodo_texto, '')
+        if (v_anual == 0 or v_periodo == 0) and 'df_procesado' in resultados:
+            try:
+                df_proc = resultados['df_procesado']
+                df_calc = df_proc[df_proc['Capitulo'].isin(capitulos)]
+                if not df_calc.empty and 'CongeladoPeriodo' in df_calc.columns:
+                    if v_anual == 0:
+                        v_anual = round(float(df_calc['CongeladoAnual'].sum()), 2)
+                    if v_periodo == 0:
+                        v_periodo = round(float(df_calc['CongeladoPeriodo'].sum()), 2)
+            except Exception:
+                pass
+        if not t_anual and v_anual > 0:
+            t_anual = numero_a_letras_mx(v_anual)
+        if not t_periodo and v_periodo > 0:
+            t_periodo = numero_a_letras_mx(v_periodo)
+        if v_anual > 0 or v_periodo > 0:
+            nota = f"{numero_nota}/ El presupuesto modificado incluye un monto anual de \\${v_anual:,.2f} ({t_anual}), de recursos congelados."
+            if v_periodo > 0:
+                nota += f" Y un monto al periodo de \\${v_periodo:,.2f} ({t_periodo}), de recursos congelados."
+            st.markdown(nota)
+        else:
+            st.markdown(f"{numero_nota}/ Sin recursos congelados para {etiqueta}.")
+
+    # "Otros programas" ya no lleva nota propia. "Bienes muebles" e "Inversiones
+    # financieras" solo llevan nota si tienen recursos congelados. "Inversión
+    # pública" siempre lleva su propia nota.
+    _nota_congelado_capitulo(nota_ip, "Inversión pública", [6000],
+                              'ip_anual', 'ip_anual_texto', 'ip_periodo', 'ip_periodo_texto')
+    if nota_bm is not None:
+        _nota_congelado_capitulo(nota_bm, "Bienes muebles, inmuebles e intangibles", [5000],
+                                  'bm_anual', 'bm_anual_texto', 'bm_periodo', 'bm_periodo_texto')
+    if nota_if is not None:
+        _nota_congelado_capitulo(nota_if, "Inversiones financieras y otras provisiones", [7000],
+                                  'if_anual', 'if_anual_texto', 'if_periodo', 'if_periodo_texto')
 
 # ============================================================================
 # PÁGINA: VER SICOP
