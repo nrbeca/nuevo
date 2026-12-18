@@ -151,7 +151,9 @@ def procesar_map(df, filename):
     df['DisponiblePeriodoNeto'] = (df['ModificadoPeriodoNeto'] - df['Ejercido']).apply(lambda x: round_like_excel(x, 2))
 
     # ── Congelados por programa (para notas del Excel) ───────────────────────
-    programas_con_congelados = ['S263', 'S293', 'S304']
+    # Se calculan para TODOS los programas específicos del año; las notas del
+    # Excel y de la app solo se generan para los que tengan congelado > 0.
+    programas_con_congelados = list(PROGRAMAS_ESPECIFICOS)
     congelados_valores  = {}
     congelados_textos   = {}
     congelados_valores_periodo = {}
